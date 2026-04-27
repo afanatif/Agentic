@@ -82,6 +82,7 @@ def eval_mode(
     output_file: str,
     verbose: bool,
     load_file: str | None,
+    no_plots: bool,
 ) -> int:
     if load_file:
         import json
@@ -114,6 +115,11 @@ def eval_mode(
 
     print_summary_table(results)
     print_gap_validation_table(results)
+
+    if not no_plots:
+        from evaluation.evaluator import save_visualizations
+
+        save_visualizations(results, load_file or output_file)
     return 0
 
 
@@ -137,12 +143,13 @@ def main(argv: List[str]) -> int:
     parser.add_argument("--output", default="evaluation_results.json", help="Eval output JSON path")
     parser.add_argument("--verbose", action="store_true", help="Verbose orchestrator logs in eval mode")
     parser.add_argument("--load", default=None, help="Load prior results JSON instead of re-running")
+    parser.add_argument("--no-plots", action="store_true", help="Skip generating PNG visualizations")
 
     args = parser.parse_args(argv)
 
-    if not config.ANTHROPIC_API_KEY:
+    if not config.GEMINI_API_KEY:
         print(
-            "ERROR: ANTHROPIC_API_KEY is not set. Export the environment variable "
+            "ERROR: GEMINI_API_KEY is not set. Export the environment variable "
             "or add it to a .env file before running.",
             file=sys.stderr,
         )
@@ -157,6 +164,7 @@ def main(argv: List[str]) -> int:
             output_file=args.output,
             verbose=args.verbose,
             load_file=args.load,
+            no_plots=args.no_plots,
         )
     return 2
 

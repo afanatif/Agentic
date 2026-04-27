@@ -16,7 +16,7 @@ evaluation_results.json, and prints two summary tables:
      - for each gap 1..5, shows the percentage of its targeted cases that
        each condition handled successfully. This is the figure your paper cites.
 
-Because Anthropic API calls cost money and take time, the runner supports
+Because Gemini API calls cost money and take time, the runner supports
 subset runs via command-line args. See __main__ block.
 """
 
@@ -26,6 +26,7 @@ import argparse
 import json
 import os
 import time
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 
 import config
@@ -35,9 +36,41 @@ from evaluation.test_cases import TEST_CASES
 from evaluation import metrics as M
 from tools import calendar_tool, budget_tool
 
+import matplotlib.pyplot as plt
+
+
+PLOT_FILE_SUFFIX = "_ablation"
+
 
 CONDITIONS = ["A", "B", "C", "D"]
 RESULTS_FILE_DEFAULT = "evaluation_results.json"
+
+
+def _result_key(result: Dict[str, Any]) -> tuple[str, str]:
+    return str(result.get("case_id", "")), str(result.get("condition", ""))
+
+
+def _write_json_atomic(path: str, payload: Any) -> None:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = target.with_suffix(target.suffix + ".tmp")
+    with open(temp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+    os.replace(temp_path, target)
+
+
+def _load_existing_results(path: str) -> List[Dict[str, Any]]:
+    target = Path(path)
+    if not target.exists():
+        return []
+    try:
+        with open(target, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError, TypeError):
+        return []
+    if isinstance(data, list):
+        return [r for r in data if isinstance(r, dict)]
+    return []
 
 
 # ----------------------------------------------------------------------------
@@ -138,13 +171,22 @@ def run_full_evaluation(
     cases = cases or TEST_CASES
     conditions = conditions or CONDITIONS
 
-    results: List[Dict[str, Any]] = []
+    results: List[Dict[str, Any]] = _load_existing_results(output_file)
+    completed = {_result_key(result) for result in results}
     total = len(cases) * len(conditions)
     done = 0
     start_time = time.time()
 
+    if results:
+        print(f"Resuming from {len(results)} saved result(s) in {output_file}")
+
     for case in cases:
         for cond in conditions:
+            if (case["id"], cond) in completed:
+                done += 1
+                print(f"[{done}/{total}] Case {case['id']} | condition {cond} | {case['difficulty']} (skipped, already saved)")
+                continue
+
             done += 1
             print(f"[{done}/{total}] Case {case['id']} | condition {cond} | {case['difficulty']}")
             try:
@@ -167,12 +209,14 @@ def run_full_evaluation(
                     "error": f"{type(e).__name__}: {e}",
                 }
             results.append(res)
+            completed.add((case["id"], cond))
+            _write_json_atomic(output_file, results)
+            print(f"Saved {len(results)} cumulative result(s) to {output_file}")
 
     elapsed = time.time() - start_time
     print(f"\nCompleted {len(results)} runs in {elapsed:.1f}s.")
 
-    with open(output_file, "w", encoding="utf-8") as f:
-        json.dump(results, f, indent=2)
+    _write_json_atomic(output_file, results)
     print(f"Saved raw results to {output_file}")
 
     return results
@@ -188,6 +232,88 @@ def _group_by_condition(results: List[Dict[str, Any]]) -> Dict[str, List[Dict[st
         if c in out:
             out[c].append(r)
     return out
+
+
+def _plot_condition_metrics(results: List[Dict[str, Any]], output_path: Path) -> None:
+    by_cond = _group_by_condition(results)
+    metrics = [
+        ("Success", lambda runs: M.task_success_rate(runs)),
+        ("FastPass", lambda runs: M.average_fast_pass_rate(runs)),
+        ("VerifCalls", lambda runs: M.average_verifier_call_rate(runs)),
+        ("Retries", lambda runs: M.average_retry_rate(runs)),
+        ("GroupViol", lambda runs: M.group_violation_detection_rate(runs, TEST_CASES)),
+        ("CriticCatch", lambda runs: M.critic_catch_rate(runs, TEST_CASES)),
+    ]
+
+    labels = CONDITIONS
+    x = list(range(len(labels)))
+    width = 0.12
+    offsets = [i - (len(metrics) - 1) / 2 for i in range(len(metrics))]
+
+    fig, ax = plt.subplots(figsize=(13, 6))
+    for offset, (metric_name, metric_fn) in zip(offsets, metrics):
+        values = [metric_fn(by_cond[cond]) for cond in labels]
+        positions = [i + offset * width for i in x]
+        ax.bar(positions, values, width=width, label=metric_name)
+
+    ax.set_title("SGVI Ablation Study: Condition-Level Metrics")
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels)
+    ax.set_ylim(0, 1)
+    ax.set_ylabel("Rate")
+    ax.legend(ncol=3, frameon=False)
+    ax.grid(axis="y", alpha=0.25)
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+
+
+def _plot_gap_heatmap(results: List[Dict[str, Any]], output_path: Path) -> None:
+    test_cases = TEST_CASES
+    by_cond = _group_by_condition(results)
+    gaps = [1, 2, 3, 4, 5]
+
+    matrix = []
+    for cond in CONDITIONS:
+        row = []
+        for gap in gaps:
+            case_ids = {c["id"] for c in test_cases if gap in c.get("requires_gap", [])}
+            targeted = [r for r in by_cond[cond] if r.get("case_id") in case_ids]
+            row.append(M.task_success_rate(targeted) if targeted else 0.0)
+        matrix.append(row)
+
+    fig, ax = plt.subplots(figsize=(9, 5))
+    im = ax.imshow(matrix, cmap="viridis", vmin=0, vmax=1, aspect="auto")
+
+    ax.set_title("SGVI Ablation Study: Success Rate by Gap")
+    ax.set_xticks(range(len(gaps)))
+    ax.set_xticklabels([f"Gap {g}" for g in gaps])
+    ax.set_yticks(range(len(CONDITIONS)))
+    ax.set_yticklabels(CONDITIONS)
+
+    for row_index, row in enumerate(matrix):
+        for col_index, value in enumerate(row):
+            ax.text(col_index, row_index, f"{value:.0%}", ha="center", va="center", color="white", fontsize=10)
+
+    cbar = fig.colorbar(im, ax=ax)
+    cbar.set_label("Success rate")
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+
+
+def save_visualizations(results: List[Dict[str, Any]], output_file: str) -> None:
+    output_path = Path(output_file)
+    plot_dir = output_path.parent if str(output_path.parent) != "" else Path(".")
+    plot_dir.mkdir(parents=True, exist_ok=True)
+
+    stem = output_path.stem or "evaluation_results"
+    metrics_plot = plot_dir / f"{stem}{PLOT_FILE_SUFFIX}_metrics.png"
+    gaps_plot = plot_dir / f"{stem}{PLOT_FILE_SUFFIX}_gaps.png"
+
+    _plot_condition_metrics(results, metrics_plot)
+    _plot_gap_heatmap(results, gaps_plot)
+    print(f"Saved visualizations to {metrics_plot} and {gaps_plot}")
 
 
 def print_summary_table(
@@ -270,6 +396,7 @@ def main():
     parser.add_argument("--output", default=RESULTS_FILE_DEFAULT, help="JSON output file")
     parser.add_argument("--verbose", action="store_true", help="Verbose orchestrator logs")
     parser.add_argument("--load", default=None, help="Load prior results JSON and re-print tables only")
+    parser.add_argument("--no-plots", action="store_true", help="Skip generating PNG visualizations")
     args = parser.parse_args()
 
     if args.load:
@@ -291,6 +418,9 @@ def main():
 
     print_summary_table(results)
     print_gap_validation_table(results)
+
+    if not args.no_plots:
+        save_visualizations(results, args.load or args.output)
 
 
 if __name__ == "__main__":

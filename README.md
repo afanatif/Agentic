@@ -72,7 +72,7 @@ mediplan/
 │   ├── verifier_agent.py      ← Returns verdict (PASS/FAIL), confidence (0–1), reason
 │   ├── critic_agent.py        ← Adversarial reviewer; defaults to REJECT; never sees planner reasoning
 │   ├── group_checker.py       ← Inspects a window of K steps for distributed violations
-│   ├── _llm_client.py         ← Single Anthropic API call-site (reads MODEL_NAME from config)
+│   ├── _llm_client.py         ← Single Gemini API call-site (reads MODEL_NAME from config)
 │   └── _json_utils.py         ← Defensive JSON parser: handles fenced blocks, mixed prose, garbled output
 │
 ├── sgvi/
@@ -108,22 +108,23 @@ pip install -r requirements.txt
 
 **2. Set your API key**
 
-Create a `.env` file in the `mediplan/` directory:
+Create a `.env` file in the project root:
 
 ```
-ANTHROPIC_API_KEY=sk-ant-...
+GEMINI_API_KEY=your-gemini-api-key-here
+GEMINI_MODEL=gemini-2.5-flash-lite
 ```
 
 Or export it in your shell:
 
 ```bash
-export ANTHROPIC_API_KEY=sk-ant-...   # Linux/macOS
-$env:ANTHROPIC_API_KEY="sk-ant-..."  # PowerShell
+export GEMINI_API_KEY=your-gemini-api-key-here   # Linux/macOS
+$env:GEMINI_API_KEY="your-gemini-api-key-here"  # PowerShell
 ```
 
 **3. Verify the model name**
 
-Open `config.py` and confirm `MODEL_NAME` matches what your Anthropic account has access to. All agents read from this single variable.
+Open `config.py` and confirm `MODEL_NAME` matches a Gemini model your key can access. All agents read from this single variable.
 
 ---
 
@@ -151,9 +152,11 @@ python main.py --demo TC19 D   # Implicit constraint case, adversarial critic ac
 python main.py --eval
 ```
 
+The evaluator writes `evaluation_results.json` after every completed case-condition run, so if the process is killed midway you keep the runs already finished. Re-running `python main.py --eval` will resume from the saved file when it is present.
+
 **Cheaper subset while iterating:**
 ```bash
-python main.py --eval --cases TC01 TC07 TC15 TC19 --conditions B C D
+python main.py --eval --cases TC01 TC15 --conditions B C --no-plots
 ```
 
 **Re-print tables from a saved run (free, no API calls):**
@@ -194,6 +197,12 @@ Gap 3:      B ≈ C in success, but C has far fewer verifier calls
 Gap 4 & 5:  A ≈ B ≈ C < D   (only full SGVI catches distributed errors)
 ```
 
+Two PNG visualizations are also saved next to the JSON output:
+- `*_ablation_metrics.png` for the condition-level metrics
+- `*_ablation_gaps.png` for the gap-by-gap success heatmap
+
+If you want to skip image generation, pass `--no-plots` to the evaluator.
+
 ---
 
 ## Test Cases
@@ -228,8 +237,8 @@ Hard cases are designed with specific traps:
 ## Requirements
 
 ```
-anthropic>=0.34.0
+google-genai>=0.8.0
 python-dotenv>=1.0.0
 ```
 
-No LangChain. No agent framework. Direct Anthropic SDK calls only.
+No LangChain. No agent framework. Direct Gemini SDK calls only.
